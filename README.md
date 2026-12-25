@@ -53,16 +53,18 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
 仅 mihomo YAML 订阅附带「🏠 落地选择」分组，链路为
 「客户端 → WARP 载体 → 家宽 OpenVPN 出口」两跳。选点口径：
 
-1. 拉取自有家宽清单
-   [lfbibi 清单](https://lfbibi.github.io/lfbibi/nodes.txt)
-   （每 3 小时实拨验证、只留住宅出口），解析出主机名白名单与
-   `TG灵风-<国家>-住宅-<序号>` 节点名；
-2. 拉取 [VPN Gate](https://www.vpngate.net/api/iphone/) 公共 CSV，
-   **只保留主机名在白名单里的服务器**（同一台志愿者机同时开 SSTP 与 OpenVPN，
-   mihomo 没有 SSTP 出站，所以落地走它的 OpenVPN TCP 配置）；
-3. 只收 TCP 且内联 `ca/cert/key` 齐全的配置，按 Score/Speed/Ping 排序，
-   每国先取一个再补满 24 个，与 KV 库存（`vpngate:pool:v3`）合并去重后最多 48 个；
-4. 自有清单拉取失败时不产出新节点、只用 KV 库存兜底，**不回退到猜住宅口径**。
+1. 主来源：拉取家宽流水线与清单同批发布的落地池
+   [openvpn.json](https://lfbibi.github.io/lfbibi/openvpn.json)
+   （每 3 小时实拨验证、只留住宅出口，与
+   [lfbibi 清单](https://lfbibi.github.io/lfbibi/nodes.txt) 同一批节点、同名
+   `TG灵风-<国家>-住宅-<序号>`），整批住宅节点的 OpenVPN 配置都在里面，
+   直接进订阅（上限 100 个）。mihomo 没有 SSTP 出站，落地走同一台志愿者机的
+   OpenVPN TCP 配置；
+2. 落地池拉取失败时回退旧路：拉自有清单解析主机名白名单，再与
+   [VPN Gate](https://www.vpngate.net/api/iphone/) 公共 CSV 做交集
+   （官方接口一次只返回约 97 台轮换子集，交集通常只有几台，只作兜底）；
+3. 只收 TCP 且内联 `ca/cert/key` 齐全的配置；最新版写入 KV 库存
+   （`vpngate:pool:v3`），上游全失败时只用库存兜底，**不回退到猜住宅口径**。
 
 小火箭订阅不含落地节点。落地节点由志愿者提供，随时可能下线，不要当稳定专线。
 
@@ -75,7 +77,8 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
 | `ADMIN` | ✅ | 管理员密码（机密，不要写进仓库） |
 | `KV` | ✅ | KV 命名空间绑定，变量名必须叫 `KV`，存凭证、订阅 token 与落地库存 |
 | `ADMIN_RAW_BASE` | 否 | 管理页与 `ips.json` 的拉取基地址，默认本仓库 `admin/` 的 raw 地址 |
-| `HOME_LIST_URL` | 否 | 自有家宽清单地址，默认 lfbibi 清单 |
+| `HOME_POOL_URL` | 否 | 自有家宽落地池地址，默认 lfbibi 落地池 openvpn.json |
+| `HOME_LIST_URL` | 否 | 自有家宽清单地址（回退旧路的白名单），默认 lfbibi 清单 |
 | `REG_PROXIES` | 否 | WARP 注册入口，逗号分隔的 https 地址；不填用代码内置入口 |
 
 注册说明：WARP 凭证注册经代码内置的注册入口转发到 Cloudflare 客户端接口

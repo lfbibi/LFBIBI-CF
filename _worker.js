@@ -2937,14 +2937,23 @@ const VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/";
  */
 const OWN_HOME_LIST_URL = "https://lfbibi.github.io/lfbibi/nodes.txt";
 const OWN_HOME_LIST_TIMEOUT_MS = 4000;
+/**
+ * LFBIBI-CF 自有家宽落地池（主来源）：家宽流水线与 nodes.txt 同批发布的 openvpn.json，
+ * 含每台住宅节点的原始 OpenVPN 配置。官方接口一次只返回约 97 台轮换子集，
+ * 与 81 台白名单交集只有 2~4 台；直接拉落地池则整批住宅节点都能进订阅。
+ * 可用环境变量 HOME_POOL_URL 覆盖地址。落地池拉取失败时回退到
+ * 「官方 CSV × 白名单交集」旧路，再失败只用 KV 库存兜底。
+ */
+const OWN_HOME_POOL_URL = "https://lfbibi.github.io/lfbibi/openvpn.json";
+const OWN_HOME_POOL_TIMEOUT_MS = 8000;
 /** 自有家宽节点名格式：TG灵风-<国家>-住宅-<序号>（可带去重后缀 -2/-3）。 */
 const OWN_HOME_NAME_RE = /^TG灵风-.+-住宅-\d+(?:-\d+)?$/;
 /**
- * 单次上游最多选取的落地节点数（与上游客户端连接候选上限一致）：
- * 既是一次上游成功写入 KV 库存的节点数上限（库存就是某次上游结果的原样快照，不会累积），
- * 也是响应侧合并前的每边上限——响应 = 库存（≤24）+ 最新版（≤24）去重后最多 48 个。
+ * 单次最多选取的落地节点数：自有家宽整批约 81 台，上限放宽到 100 让整批都进订阅；
+ * 也是 KV 库存读取上限。落地池主来源成功时直接下发整批（不与旧库存合并，避免过期节点混入），
+ * 回退旧路时响应 = 库存 + 最新版去重合并。
  */
-const VPNGATE_MAX_NODES = 24;
+const VPNGATE_MAX_NODES = 100;
 /** 拉取 VPN Gate API 的超时（毫秒）；超时后保留流式读取中已完整收到的 CSV 行。 */
 const VPNGATE_TIMEOUT_MS = 6000;
 /** 落地节点块 dialer-proxy 固定指向的分组（WARP 载体，组名带 emoji）。 */
@@ -3503,6 +3512,86 @@ async function fetchOwnHomeList(env) {
 }
 
 /**
+ * 拉取自有家宽落地池 openvpn.json。失败 / 非 2xx / 结构不对返回 null（调用方回退旧路）。
+ * @param {object} env Worker 环境（HOME_POOL_URL 可选覆盖）
+ * @returns {Promise<object|null>} 落地池 JSON（{nodes: [...]}）
+ */
+async function fetchOwnHomePool(env) {
+    const url = env && typeof env.HOME_POOL_URL === "string" && /^https:\/\/[^\s]+$/.test(env.HOME_POOL_URL.trim())
+        ? env.HOME_POOL_URL.trim()
+        : OWN_HOME_POOL_URL;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+        try { controller.abort(); } catch { /* 忽略 */ }
+    }, OWN_HOME_POOL_TIMEOUT_MS);
+    try {
+        const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": VPNGATE_USER_AGENT } });
+        if (!res.ok) return null;
+        const pool = await res.json();
+        return pool && Array.isArray(pool.nodes) && pool.nodes.length ? pool : null;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * 从自有家宽落地池 JSON 构建落地节点池：逐条解码 OpenVPN 配置、校验 TCP 与证书齐全，
+ * 名字用流水线给的清单原名（TG灵风-<国家>-住宅-<序号>），按国家与序号排序。
+ * @param {object} pool openvpn.json 内容（{nodes: [{name, host, port, country_code, latency_ms, config_b64}]})
+ * @returns {object[]} 带 name 的落地节点数组（可能为空）
+ */
+function buildOwnHomePool(pool) {
+    const rows = pool && Array.isArray(pool.nodes) ? pool.nodes : [];
+    const seen = new Set();
+    const nodes = [];
+    for (const row of rows) {
+        if (!row || typeof row !== "object") continue;
+        const ownName = typeof row.name === "string" ? row.name.trim() : "";
+        if (!OWN_HOME_NAME_RE.test(ownName)) continue;
+        const profileText = decodeVpnGateProfile(row.config_b64);
+        if (!profileText) continue;
+        const parsed = parseOpenVpnProfile(profileText);
+        if (!parsed) continue;
+        const key = `${parsed.host}|${parsed.port}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        nodes.push({
+            ...parsed,
+            hostName: typeof row.host === "string" ? row.host.trim() : "",
+            ownName,
+            countryShort: typeof row.country_code === "string" ? row.country_code.trim() : "",
+            countryLong: "",
+            classRank: 0,
+            score: 0,
+            speed: 0,
+            pingMs: toFiniteNumber(row.latency_ms),
+        });
+    }
+    // 按清单原名排序：国家中文名 + 序号数值序，与 nodes.txt 顺序一致
+    const nameKey = (name) => {
+        const m = /^TG灵风-(.+)-住宅-(\d+)$/.exec(name);
+        return m ? [m[1], Number(m[2])] : [name, 0];
+    };
+    const countryCount = new Map();
+    for (const node of nodes) {
+        const [country] = nameKey(node.ownName);
+        countryCount.set(country, (countryCount.get(country) || 0) + 1);
+    }
+    nodes.sort((a, b) => {
+        const [ca, na] = nameKey(a.ownName);
+        const [cb, nb] = nameKey(b.ownName);
+        if (ca !== cb) {
+            const byCount = (countryCount.get(cb) || 0) - (countryCount.get(ca) || 0);
+            return byCount !== 0 ? byCount : (ca < cb ? -1 : 1);
+        }
+        return na - nb;
+    });
+    return nameVpnGateNodes(nodes.slice(0, VPNGATE_MAX_NODES));
+}
+
+/**
  * 从 VPN Gate API 的 CSV 正文构建落地节点池（解析 → 过滤 → 去重 → 排序 → 选点 → 命名）。
  * 过滤条件：.ovpn 可解码、TCP、remote 合法、内联 ca/cert/key 齐全；
  * 按 `host|port` 去重（保留 CSV 中先出现的）；最多保留 VPNGATE_MAX_NODES 个。
@@ -3861,12 +3950,32 @@ function logVpnGatePoolStats(kvCount, upstreamCount, mergedNodes) {
  */
 async function loadVPNGatePool(env) {
     // 1) 库存与上游并行；两步各自吞错，互不拖累
-    const [cached, csv, ownHome] = await Promise.all([
+    const [cached, pool, csv, ownHome] = await Promise.all([
         kvJson(env, KV_VPNGATE),      // 直读 KV（不在缓存白名单），失败返回 null
+        fetchOwnHomePool(env),        // 自有家宽落地池（主来源），失败返回 null 回退旧路
         fetchVpnGateCsv(),            // 流式拉取，永远返回字符串
         fetchOwnHomeList(env),        // 自有家宽清单白名单，失败返回 null（只用库存兜底）
     ]);
     const stock = vpnGateStockNodes(cached);
+
+    // 主来源：落地池整批就是最新住宅节点，直接下发并覆盖库存，不与旧库存合并
+    let freshPool = [];
+    if (pool) {
+        try {
+            freshPool = normalizeVpnGateNodes(buildOwnHomePool(pool));
+        } catch {
+            freshPool = [];
+        }
+    }
+    if (freshPool.length) {
+        try {
+            await kvPutJson(env, KV_VPNGATE, { at: Date.now(), nodes: freshPool });
+        } catch {
+            // 写库存失败不影响本次下发
+        }
+        logVpnGatePoolStats(stock.length, freshPool.length, freshPool);
+        return freshPool;
+    }
 
     let fresh = [];
     if (csv) {
