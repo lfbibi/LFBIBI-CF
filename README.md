@@ -68,12 +68,17 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
 
 小火箭订阅不含落地节点。落地节点由志愿者提供，随时可能下线，不要当稳定专线。
 
-### 载体池（WARP + 自有免费节点）
+### 载体池（WARP + 自有优选节点）
 
-「🚀 节点选择」里同时放 WARP 节点与自有
-[LFBIBI-DL](https://github.com/lfbibi/LFBIBI-DL) 免费节点（每小时更新，
-取前 100 个并入订阅），手选哪个当载体都行，落地家宽挂在所选载体后面。
-「⚡ 自动选择」只测 WARP（免费节点数量多、质量参差，不参与自动测速选载体）。
+「🚀 节点选择」里同时放 WARP 节点与自有优选节点，手选哪个当载体都行，
+落地家宽挂在所选载体后面。「⚡ 自动选择」只测 WARP。
+
+优选节点来自自有 [LFBIBI-JD](https://github.com/lfbibi/LFBIBI-JD) 清单
+（每小时测速发布 100 条 Cloudflare 优选入口）。优选入口本身只是 IP，
+必须套一个自有 edgetunnel 节点模板才能成节点：把自有节点后台订阅里
+任意一条 `vless://` 链接填进环境变量 `JD_TEMPLATE`（只填部署平台变量，
+不要写进仓库），订阅生成时逐条把入口换成优选 IP、其余参数用模板的。
+未填 `JD_TEMPLATE` 时不并入优选节点，节点选择只有 WARP。
 
 ---
 
@@ -86,7 +91,8 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
 | `ADMIN_RAW_BASE` | 否 | 管理页与 `ips.json` 的拉取基地址，默认本仓库 `admin/` 的 raw 地址 |
 | `HOME_POOL_URL` | 否 | 自有家宽落地池地址，默认 lfbibi 落地池 openvpn.json |
 | `HOME_LIST_URL` | 否 | 自有家宽清单地址（回退旧路的白名单），默认 lfbibi 清单 |
-| `DL_NODES_URL` | 否 | 自有免费节点 clash.yaml 地址，默认 LFBIBI-DL；设为空串不并入 |
+| `JD_TEMPLATE` | 否 | 自有 edgetunnel 节点模板链接（vless://…），填了才并入 JD 优选节点 |
+| `JD_LIST_URL` | 否 | 自有优选清单地址，默认 LFBIBI-JD nodes.txt |
 | `REG_PROXIES` | 否 | WARP 注册入口，逗号分隔的 https 地址；不填用代码内置入口 |
 
 注册说明：WARP 凭证注册经代码内置的注册入口转发到 Cloudflare 客户端接口

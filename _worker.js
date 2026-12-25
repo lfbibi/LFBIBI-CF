@@ -2722,7 +2722,7 @@ function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpo
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
     const vpnGateNames = gate.map((node) => String(node.name));
-    // 自有 DL 节点：与 WARP / 落地 / 分组名去重，重名追加 -2/-3 并同步改节点块首行名字
+    // 自有优选节点：与 WARP / 落地 / 分组名去重，重名追加 -2/-3 并同步改节点块首行名字
     const usedNames = new Set([...nodeNames, ...vpnGateNames, "🚀 节点选择", "⚡ 自动选择", "🏠 落地选择", "DIRECT"]);
     const extraBlocks = [];
     const extraNodeNames = [];
@@ -3974,77 +3974,105 @@ function logVpnGatePoolStats(kvCount, upstreamCount, mergedNodes) {
 }
 
 /**
- * LFBIBI-CF 自有免费节点（载体池补充）：主人自己的 LFBIBI-DL 仓库每小时发布的 clash.yaml，
- * 取前 OWN_DL_MAX_NODES 个节点原样并入订阅，与 WARP 一起放进「🚀 节点选择」手选；
- * 「⚡ 自动选择」仍只测 WARP（免费节点数量多且质量参差，不参与自动测速选载体）。
- * 可用环境变量 DL_NODES_URL 覆盖地址，设为空串则不并入。拉取/解析失败返回空，订阅照常。
+ * LFBIBI-CF 自有优选节点（载体池补充）：主人自己的 LFBIBI-JD 优选清单（每小时测速发布 100 条
+ * Cloudflare 优选入口 IP:443）本身只是入口、不是完整节点，必须套一个自有 edgetunnel 节点模板
+ * （UUID + WS 路径 + Host/SNI）才能成节点。模板由环境变量 JD_TEMPLATE 提供一条 vless:// 链接
+ * （从自有节点后台订阅里复制任意一条，只填在部署平台变量里，不进仓库、不进聊天）；
+ * 未填模板时不并入优选节点，节点选择只有 WARP。JD 清单地址可用 JD_LIST_URL 覆盖。
+ * 生成的优选节点与 WARP 一起放进「🚀 节点选择」手选；「⚡ 自动选择」仍只测 WARP。
  */
-const OWN_DL_URL = "https://raw.githubusercontent.com/lfbibi/LFBIBI-DL/main/clash.yaml";
-const OWN_DL_TIMEOUT_MS = 8000;
-const OWN_DL_MAX_NODES = 100;
+const OWN_JD_URL = "https://raw.githubusercontent.com/lfbibi/LFBIBI-JD/main/nodes.txt";
+const OWN_JD_TIMEOUT_MS = 8000;
+const OWN_JD_MAX_NODES = 100;
 
 /**
- * 解析 clash.yaml 的 proxies 段，逐个切出节点块文本与名字。
- * 只认本仓库生成器产出的块格式（`  - name: "..."` 起头、后续行 4/6 空格缩进），
- * 块内须含 type/server/port；含模板占位符样式文本的块直接丢弃，防污染订阅渲染。
- * @param {string} text clash.yaml 正文
- * @returns {{items: {name: string, block: string}[]}}
+ * 解析 edgetunnel 的 vless:// 模板链接，取 UUID / 端口 / SNI / WS Host 与路径 / 指纹。
+ * 只接受 vless + ws + tls 形态（自有后台订阅的标准形态）；解析不出返回 null。
+ * @param {string} raw JD_TEMPLATE 原文
+ * @returns {object|null}
  */
-function parseOwnDlNodes(text) {
-    const items = [];
-    const lines = String(text === null || text === undefined ? "" : text).split("\n");
-    let inProxies = false;
-    let block = null;
-    const flush = () => {
-        if (!block) return;
-        const body = block.join("\n").trimEnd();
-        block = null;
-        const nameMatch = /^  - name: (".*")\s*$/.exec(body.split("\n")[0]);
-        if (!nameMatch) return;
-        let name = "";
-        try { name = JSON.parse(nameMatch[1]); } catch { return; }
-        if (!name || typeof name !== "string") return;
-        if (!/^    type: /m.test(body) || !/^    server: /m.test(body) || !/^    port: /m.test(body)) return;
-        if (/__[A-Z0-9_]+__/.test(body)) return;
-        items.push({ name, block: body });
+function parseJdTemplate(raw) {
+    const text = String(raw === null || raw === undefined ? "" : raw).trim();
+    if (!text.startsWith("vless://")) return null;
+    let url;
+    try { url = new URL(text); } catch { return null; }
+    const uuid = decodeURIComponent(url.username || "").trim();
+    if (!uuid) return null;
+    const q = url.searchParams;
+    const network = (q.get("type") || "ws").toLowerCase();
+    if (network !== "ws") return null;
+    const host = (q.get("host") || url.hostname || "").trim();
+    const sni = (q.get("sni") || host).trim();
+    if (!host || !sni) return null;
+    return {
+        uuid,
+        port: Number(url.port) || 443,
+        host,
+        sni,
+        path: q.get("path") || "/",
+        fp: (q.get("fp") || "").trim(),
+        flow: (q.get("flow") || "").trim(),
     };
-    for (const line of lines) {
-        if (/^proxies:\s*$/.test(line)) { inProxies = true; continue; }
-        if (inProxies && /^proxy-groups:/.test(line)) { flush(); break; }
-        if (!inProxies) continue;
-        if (/^  - name: /.test(line)) {
-            flush();
-            if (items.length >= OWN_DL_MAX_NODES) { block = null; break; }
-            block = [line];
-        } else if (block && /^(    |      |        )\S/.test(line)) {
-            block.push(line);
-        } else if (block && line.trim() === "") {
-            continue;
-        } else if (block) {
-            flush();
-        }
-    }
-    flush();
-    return { items: items.slice(0, OWN_DL_MAX_NODES) };
 }
 
 /**
- * 拉取自有 DL 节点并解析。失败返回 {items: []}，永不抛错。
- * @param {object} env Worker 环境（DL_NODES_URL 可选覆盖，空串禁用）
+ * 解析 LFBIBI-JD 优选清单并套模板生成 mihomo 节点块。
+ * 清单行格式：`入口IP:443#TG灵风-优选NN·国家`（入口也可能是域名）。
+ * @param {string} text 清单正文
+ * @param {object} template parseJdTemplate 结果
+ * @returns {{items: {name: string, block: string}[]}}
+ */
+function buildOwnJdNodes(text, template) {
+    const items = [];
+    if (!template) return { items };
+    for (const line of String(text === null || text === undefined ? "" : text).split("\n")) {
+        if (items.length >= OWN_JD_MAX_NODES) break;
+        const m = /^([^#\s:]+):(\d+)#(.+)$/.exec(line.trim());
+        if (!m) continue;
+        const server = m[1].trim();
+        const port = Number(m[2]) || template.port;
+        const name = m[3].trim();
+        if (!server || !name || /__[A-Z0-9_]+__/.test(name)) continue;
+        const lines = [
+            `  - name: ${JSON.stringify(name)}`,
+            "    type: vless",
+            `    server: ${JSON.stringify(server)}`,
+            `    port: ${port}`,
+            `    uuid: ${JSON.stringify(template.uuid)}`,
+            "    udp: true",
+        ];
+        if (template.flow) lines.push(`    flow: ${JSON.stringify(template.flow)}`);
+        lines.push("    tls: true");
+        lines.push(`    servername: ${JSON.stringify(template.sni)}`);
+        if (template.fp) lines.push(`    client-fingerprint: ${JSON.stringify(template.fp)}`);
+        lines.push("    network: ws");
+        lines.push("    ws-opts:");
+        lines.push(`      path: ${JSON.stringify(template.path)}`);
+        lines.push("      headers:");
+        lines.push(`        Host: ${JSON.stringify(template.host)}`);
+        items.push({ name, block: lines.join("\n") });
+    }
+    return { items };
+}
+
+/**
+ * 拉取自有 JD 优选清单并生成节点。未填 JD_TEMPLATE / 拉取失败返回 {items: []}，永不抛错。
+ * @param {object} env Worker 环境（JD_TEMPLATE 模板链接，JD_LIST_URL 可选覆盖清单地址）
  * @returns {Promise<{items: {name: string, block: string}[]}>}
  */
-async function fetchOwnDlNodes(env) {
-    const override = env && typeof env.DL_NODES_URL === "string" ? env.DL_NODES_URL.trim() : null;
-    if (override === "") return { items: [] };
-    const url = override && /^https:\/\/[^\s]+$/.test(override) ? override : OWN_DL_URL;
+async function fetchOwnJdNodes(env) {
+    const template = parseJdTemplate(env && env.JD_TEMPLATE);
+    if (!template) return { items: [] };
+    const override = env && typeof env.JD_LIST_URL === "string" ? env.JD_LIST_URL.trim() : "";
+    const url = /^https:\/\/[^\s]+$/.test(override) ? override : OWN_JD_URL;
     const controller = new AbortController();
     const timer = setTimeout(() => {
         try { controller.abort(); } catch { /* 忽略 */ }
-    }, OWN_DL_TIMEOUT_MS);
+    }, OWN_JD_TIMEOUT_MS);
     try {
         const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": VPNGATE_USER_AGENT } });
         if (!res.ok) return { items: [] };
-        return parseOwnDlNodes(await res.text());
+        return buildOwnJdNodes(await res.text(), template);
     } catch {
         return { items: [] };
     } finally {
@@ -4783,12 +4811,12 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
             // YAML 订阅：并行取 VPN Gate 落地节点（库存 + 上游最新版合并）与在线端点配置。
             // 两者都永不抛错：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]；
             // resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
-            const [vpnGateNodes, endpoints, dlNodes] = await Promise.all([
+            const [vpnGateNodes, endpoints, jdNodes] = await Promise.all([
                 loadVPNGatePool(env),
                 resolveEndpoints(env, ua),
-                fetchOwnDlNodes(env),
+                fetchOwnJdNodes(env),
             ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, dlNodes);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, jdNodes);
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
