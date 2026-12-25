@@ -1487,6 +1487,7 @@ sniffer:
 proxies:
   __PROXIES__
   __VPNGATE_PROXIES__
+  __EXTRA_PROXIES__
 
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
@@ -1498,7 +1499,7 @@ proxy-groups:
   # 主选择器：默认跟随「⚡ 自动选择」，也可手选具体节点或 DIRECT
   - name: "🚀 节点选择"
     type: select
-    proxies: ["⚡ 自动选择", __NODE_NAMES__, DIRECT]
+    proxies: ["⚡ 自动选择", __NODE_NAMES__, __EXTRA_NODE_NAMES__DIRECT]
   # 延迟自动测速：全部节点里挑当前最快的
   - name: "⚡ 自动选择"
     type: url-test
@@ -2647,13 +2648,20 @@ function renderLandingProxies(vpnGateNames) {
  *                        首项固定为「🚀 节点选择」；传入数组不会被原地修改
  * @returns {string} 可被 mihomo 直接加载的完整 YAML
  */
-function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "", vpnGateNames = [] }) {
+function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "", vpnGateNames = [], extraProxies = "", extraNodeNames = [] }) {
     if (!proxies || !proxies.trim()) throw new Error("proxies block is empty");
     const names = renderNodeNames(nodeNames);
     const landing = renderLandingProxies(vpnGateNames);
     const gateBlock = (vpnGateProxies === null || vpnGateProxies === undefined ? "" : String(vpnGateProxies))
         .trimEnd()
         .replace(/^\n/, "");
+    const extraBlock = (extraProxies === null || extraProxies === undefined ? "" : String(extraProxies))
+        .trimEnd()
+        .replace(/^\n/, "");
+    const extraNames = (Array.isArray(extraNodeNames) ? extraNodeNames : [])
+        .map((name) => JSON.stringify(String(name)))
+        .join(", ");
+    const extraNamesPart = extraNames ? `${extraNames}, ` : "";
     const lines = [];
     for (const line of String(template).split("\n")) {
         if (/^\s*#/.test(line)) {
@@ -2662,6 +2670,13 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
         }
         if (line.trim() === "__PROXIES__") {
             lines.push(proxies.trimEnd().replace(/^\n/, ""));
+            continue;
+        }
+        if (line.trim() === "__EXTRA_PROXIES__") {
+            if (extraBlock) {
+                lines.push("");
+                lines.push(extraBlock);
+            }
             continue;
         }
         if (line.trim() === "__VPNGATE_PROXIES__") {
@@ -2673,7 +2688,7 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
             }
             continue;
         }
-        lines.push(line.split("__NODE_NAMES__").join(names).split("__LANDING_PROXIES__").join(landing));
+        lines.push(line.split("__NODE_NAMES__").join(names).split("__EXTRA_NODE_NAMES__").join(extraNamesPart).split("__LANDING_PROXIES__").join(landing));
     }
     const out = lines.join("\n");
     const dataLines = out
@@ -2701,13 +2716,39 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, extraNodes = null) {
     const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6);
     const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
     const vpnGateNames = gate.map((node) => String(node.name));
-    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames, vpnGateProxies, vpnGateNames });
+    // 自有 DL 节点：与 WARP / 落地 / 分组名去重，重名追加 -2/-3 并同步改节点块首行名字
+    const usedNames = new Set([...nodeNames, ...vpnGateNames, "🚀 节点选择", "⚡ 自动选择", "🏠 落地选择", "DIRECT"]);
+    const extraBlocks = [];
+    const extraNodeNames = [];
+    for (const item of extraNodes && Array.isArray(extraNodes.items) ? extraNodes.items : []) {
+        let name = String(item.name || "").trim();
+        if (!name || !item.block) continue;
+        if (usedNames.has(name)) {
+            let n = 2;
+            while (usedNames.has(`${name}-${n}`)) n += 1;
+            name = `${name}-${n}`;
+        }
+        usedNames.add(name);
+        extraNodeNames.push(name);
+        extraBlocks.push(String(item.block).replace(
+            /^  - name: .*$/m,
+            `  - name: ${JSON.stringify(name)}`,
+        ));
+    }
+    return renderMihomoConfig(MIHOMO_TEMPLATE, {
+        proxies,
+        nodeNames,
+        vpnGateProxies,
+        vpnGateNames,
+        extraProxies: extraBlocks.join("\n\n"),
+        extraNodeNames,
+    });
 }
 
 /* ---------------------------------------------------------------------------
@@ -2949,11 +2990,11 @@ const OWN_HOME_POOL_TIMEOUT_MS = 8000;
 /** 自有家宽节点名格式：TG灵风-<国家>-住宅-<序号>（可带去重后缀 -2/-3）。 */
 const OWN_HOME_NAME_RE = /^TG灵风-.+-住宅-\d+(?:-\d+)?$/;
 /**
- * 单次最多选取的落地节点数：自有家宽整批约 81 台，上限放宽到 100 让整批都进订阅；
+ * 单次最多选取的落地节点数：自有家宽整批约 81 台，上限放宽到 150 让整批都进订阅；
  * 也是 KV 库存读取上限。落地池主来源成功时直接下发整批（不与旧库存合并，避免过期节点混入），
  * 回退旧路时响应 = 库存 + 最新版去重合并。
  */
-const VPNGATE_MAX_NODES = 100;
+const VPNGATE_MAX_NODES = 150;
 /** 拉取 VPN Gate API 的超时（毫秒）；超时后保留流式读取中已完整收到的 CSV 行。 */
 const VPNGATE_TIMEOUT_MS = 6000;
 /** 落地节点块 dialer-proxy 固定指向的分组（WARP 载体，组名带 emoji）。 */
@@ -3933,6 +3974,85 @@ function logVpnGatePoolStats(kvCount, upstreamCount, mergedNodes) {
 }
 
 /**
+ * LFBIBI-CF 自有免费节点（载体池补充）：主人自己的 LFBIBI-DL 仓库每小时发布的 clash.yaml，
+ * 取前 OWN_DL_MAX_NODES 个节点原样并入订阅，与 WARP 一起放进「🚀 节点选择」手选；
+ * 「⚡ 自动选择」仍只测 WARP（免费节点数量多且质量参差，不参与自动测速选载体）。
+ * 可用环境变量 DL_NODES_URL 覆盖地址，设为空串则不并入。拉取/解析失败返回空，订阅照常。
+ */
+const OWN_DL_URL = "https://raw.githubusercontent.com/lfbibi/LFBIBI-DL/main/clash.yaml";
+const OWN_DL_TIMEOUT_MS = 8000;
+const OWN_DL_MAX_NODES = 100;
+
+/**
+ * 解析 clash.yaml 的 proxies 段，逐个切出节点块文本与名字。
+ * 只认本仓库生成器产出的块格式（`  - name: "..."` 起头、后续行 4/6 空格缩进），
+ * 块内须含 type/server/port；含模板占位符样式文本的块直接丢弃，防污染订阅渲染。
+ * @param {string} text clash.yaml 正文
+ * @returns {{items: {name: string, block: string}[]}}
+ */
+function parseOwnDlNodes(text) {
+    const items = [];
+    const lines = String(text === null || text === undefined ? "" : text).split("\n");
+    let inProxies = false;
+    let block = null;
+    const flush = () => {
+        if (!block) return;
+        const body = block.join("\n").trimEnd();
+        block = null;
+        const nameMatch = /^  - name: (".*")\s*$/.exec(body.split("\n")[0]);
+        if (!nameMatch) return;
+        let name = "";
+        try { name = JSON.parse(nameMatch[1]); } catch { return; }
+        if (!name || typeof name !== "string") return;
+        if (!/^    type: /m.test(body) || !/^    server: /m.test(body) || !/^    port: /m.test(body)) return;
+        if (/__[A-Z0-9_]+__/.test(body)) return;
+        items.push({ name, block: body });
+    };
+    for (const line of lines) {
+        if (/^proxies:\s*$/.test(line)) { inProxies = true; continue; }
+        if (inProxies && /^proxy-groups:/.test(line)) { flush(); break; }
+        if (!inProxies) continue;
+        if (/^  - name: /.test(line)) {
+            flush();
+            if (items.length >= OWN_DL_MAX_NODES) { block = null; break; }
+            block = [line];
+        } else if (block && /^(    |      |        )\S/.test(line)) {
+            block.push(line);
+        } else if (block && line.trim() === "") {
+            continue;
+        } else if (block) {
+            flush();
+        }
+    }
+    flush();
+    return { items: items.slice(0, OWN_DL_MAX_NODES) };
+}
+
+/**
+ * 拉取自有 DL 节点并解析。失败返回 {items: []}，永不抛错。
+ * @param {object} env Worker 环境（DL_NODES_URL 可选覆盖，空串禁用）
+ * @returns {Promise<{items: {name: string, block: string}[]}>}
+ */
+async function fetchOwnDlNodes(env) {
+    const override = env && typeof env.DL_NODES_URL === "string" ? env.DL_NODES_URL.trim() : null;
+    if (override === "") return { items: [] };
+    const url = override && /^https:\/\/[^\s]+$/.test(override) ? override : OWN_DL_URL;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+        try { controller.abort(); } catch { /* 忽略 */ }
+    }, OWN_DL_TIMEOUT_MS);
+    try {
+        const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": VPNGATE_USER_AGENT } });
+        if (!res.ok) return { items: [] };
+        return parseOwnDlNodes(await res.text());
+    } catch {
+        return { items: [] };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
  * 取 VPN Gate 落地节点（每次 YAML 订阅：读 KV 库存 + 实时请求上游，上游成功就更新库存）。
  * 流程：
  *   1) 并行：`kvJson(env, KV_VPNGATE)` 直读 KV 库存（该键不在内存缓存白名单，见第 3.1 节）
@@ -4663,11 +4783,12 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
             // YAML 订阅：并行取 VPN Gate 落地节点（库存 + 上游最新版合并）与在线端点配置。
             // 两者都永不抛错：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]；
             // resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
-            const [vpnGateNodes, endpoints] = await Promise.all([
+            const [vpnGateNodes, endpoints, dlNodes] = await Promise.all([
                 loadVPNGatePool(env),
                 resolveEndpoints(env, ua),
+                fetchOwnDlNodes(env),
             ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, dlNodes);
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态

@@ -58,7 +58,7 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
    （每 3 小时实拨验证、只留住宅出口，与
    [lfbibi 清单](https://lfbibi.github.io/lfbibi/nodes.txt) 同一批节点、同名
    `TG灵风-<国家>-住宅-<序号>`），整批住宅节点的 OpenVPN 配置都在里面，
-   直接进订阅（上限 100 个）。mihomo 没有 SSTP 出站，落地走同一台志愿者机的
+   直接进订阅（上限 150 个）。mihomo 没有 SSTP 出站，落地走同一台志愿者机的
    OpenVPN TCP 配置；
 2. 落地池拉取失败时回退旧路：拉自有清单解析主机名白名单，再与
    [VPN Gate](https://www.vpngate.net/api/iphone/) 公共 CSV 做交集
@@ -67,6 +67,13 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
    （`vpngate:pool:v3`），上游全失败时只用库存兜底，**不回退到猜住宅口径**。
 
 小火箭订阅不含落地节点。落地节点由志愿者提供，随时可能下线，不要当稳定专线。
+
+### 载体池（WARP + 自有免费节点）
+
+「🚀 节点选择」里同时放 WARP 节点与自有
+[LFBIBI-DL](https://github.com/lfbibi/LFBIBI-DL) 免费节点（每小时更新，
+取前 100 个并入订阅），手选哪个当载体都行，落地家宽挂在所选载体后面。
+「⚡ 自动选择」只测 WARP（免费节点数量多、质量参差，不参与自动测速选载体）。
 
 ---
 
@@ -79,6 +86,7 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
 | `ADMIN_RAW_BASE` | 否 | 管理页与 `ips.json` 的拉取基地址，默认本仓库 `admin/` 的 raw 地址 |
 | `HOME_POOL_URL` | 否 | 自有家宽落地池地址，默认 lfbibi 落地池 openvpn.json |
 | `HOME_LIST_URL` | 否 | 自有家宽清单地址（回退旧路的白名单），默认 lfbibi 清单 |
+| `DL_NODES_URL` | 否 | 自有免费节点 clash.yaml 地址，默认 LFBIBI-DL；设为空串不并入 |
 | `REG_PROXIES` | 否 | WARP 注册入口，逗号分隔的 https 地址；不填用代码内置入口 |
 
 注册说明：WARP 凭证注册经代码内置的注册入口转发到 Cloudflare 客户端接口
