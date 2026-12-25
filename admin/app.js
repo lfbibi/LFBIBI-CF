@@ -136,6 +136,27 @@
         wfDoneSpinner: $("wf-done-spinner"),
         wfDoneText: $("wf-done-text"),
 
+        notifyBadge: $("notify-badge"),
+        notifyBadgeText: $("notify-badge-text"),
+        notifyTgEnabled: $("notify-tg-enabled"),
+        notifyTgState: $("notify-tg-state"),
+        btnTgConfig: $("btn-tg-config"),
+        btnTgClear: $("btn-tg-clear"),
+        notifyTgParams: $("notify-tg-params"),
+        notifyTgToken: $("notify-tg-token"),
+        notifyTgChatId: $("notify-tg-chatid"),
+        btnTgTest: $("btn-tg-test"),
+        notifyCfState: $("notify-cf-state"),
+        btnCfConfig: $("btn-cf-config"),
+        btnCfClear: $("btn-cf-clear"),
+        notifyCfParams: $("notify-cf-params"),
+        notifyCfAccount: $("notify-cf-account"),
+        notifyCfToken: $("notify-cf-token"),
+        btnCfQuery: $("btn-cf-query"),
+        notifyCfUsage: $("notify-cf-usage"),
+        btnNotifyCancel: $("btn-notify-cancel"),
+        btnNotifySave: $("btn-notify-save"),
+
         toastRegion: $("toast-region")
     };
 
@@ -1791,9 +1812,181 @@
         };
     }
 
+
+    /* ------------------------------ 消息通知设置 ------------------------------ */
+
+    var notifyConfig = null; // /api/notify 脱敏配置
+
+    function renderNotify() {
+        var cfg = notifyConfig || { tg: {}, cf: {} };
+        var tgReady = !!(cfg.tg.hasToken && cfg.tg.chatId);
+        var cfReady = !!(cfg.cf.accountId && cfg.cf.hasApiToken);
+        if (el.notifyTgEnabled) el.notifyTgEnabled.checked = cfg.tg.enabled === true;
+        if (el.notifyTgChatId && document.activeElement !== el.notifyTgChatId) {
+            el.notifyTgChatId.value = cfg.tg.chatId || "";
+        }
+        if (el.notifyCfAccount && document.activeElement !== el.notifyCfAccount) {
+            el.notifyCfAccount.value = cfg.cf.accountId || "";
+        }
+        if (el.notifyTgState) {
+            el.notifyTgState.textContent = tgReady
+                ? (cfg.tg.enabled ? "已启用 · Chat ID " + cfg.tg.chatId : "已配置 · 未启用")
+                : "未配置";
+        }
+        if (el.notifyCfState) {
+            el.notifyCfState.textContent = cfReady ? "已配置 · 可查询今日请求数" : "未配置";
+        }
+        if (el.notifyBadgeText) {
+            el.notifyBadgeText.textContent = tgReady && cfg.tg.enabled ? "TG 通知已启用" : "未启用";
+        }
+        if (el.notifyBadge) {
+            el.notifyBadge.className = "chip " + (tgReady && cfg.tg.enabled ? "is-ok" : "is-muted");
+        }
+    }
+
+    async function loadNotify() {
+        try {
+            var r = await api("/api/notify");
+            if (!r.ok) {
+                log("读取通知设置失败：" + errOf(r), "err");
+                return;
+            }
+            notifyConfig = (r.body && r.body.config) || null;
+            renderNotify();
+        } catch (e) {
+            log("读取通知设置失败：" + (e && e.message ? e.message : e), "err");
+        }
+    }
+
+    async function saveNotify(extra) {
+        var body = {
+            tg: {
+                enabled: !!(el.notifyTgEnabled && el.notifyTgEnabled.checked),
+                token: el.notifyTgToken ? el.notifyTgToken.value.trim() : "",
+                chatId: el.notifyTgChatId ? el.notifyTgChatId.value.trim() : ""
+            },
+            cf: {
+                accountId: el.notifyCfAccount ? el.notifyCfAccount.value.trim() : "",
+                apiToken: el.notifyCfToken ? el.notifyCfToken.value.trim() : ""
+            }
+        };
+        if (extra && extra.clearTg) body.tg.clear = true;
+        if (extra && extra.clearCf) body.cf.clear = true;
+        var r = await api("/api/notify", { method: "POST", body: body });
+        if (!r.ok) {
+            toast(errOf(r), "err");
+            log("保存通知设置失败：" + errOf(r), "err");
+            return false;
+        }
+        notifyConfig = (r.body && r.body.config) || notifyConfig;
+        if (el.notifyTgToken) el.notifyTgToken.value = "";
+        if (el.notifyCfToken) el.notifyCfToken.value = "";
+        renderNotify();
+        return true;
+    }
+
+    async function onNotifySave() {
+        if (await saveNotify()) {
+            toast("通知设置已保存", "ok");
+            log("消息通知设置已保存", "ok");
+        }
+    }
+
+    async function onNotifyCancel() {
+        if (el.notifyTgToken) el.notifyTgToken.value = "";
+        if (el.notifyCfToken) el.notifyCfToken.value = "";
+        await loadNotify();
+        toast("已取消未保存的修改", "info");
+    }
+
+    async function onTgClear() {
+        if (el.notifyTgEnabled) el.notifyTgEnabled.checked = false;
+        if (el.notifyTgChatId) el.notifyTgChatId.value = "";
+        if (await saveNotify({ clearTg: true })) {
+            toast("Telegram 通知配置已清除", "ok");
+            log("Telegram 通知配置已清除", "info");
+        }
+    }
+
+    async function onCfClear() {
+        if (el.notifyCfAccount) el.notifyCfAccount.value = "";
+        if (el.notifyCfUsage) { el.notifyCfUsage.hidden = true; el.notifyCfUsage.innerHTML = ""; }
+        if (await saveNotify({ clearCf: true })) {
+            toast("请求统计配置已清除", "ok");
+            log("Cloudflare 请求统计配置已清除", "info");
+        }
+    }
+
+    async function onTgTest() {
+        // 先保存当前填写，再发测试，避免测的是旧配置
+        if (!(await saveNotify())) return;
+        var r = await api("/api/notify/test", { method: "POST", body: {} });
+        if (!r.ok) {
+            toast(errOf(r), "err");
+            log("测试通知发送失败：" + errOf(r), "err");
+            return;
+        }
+        toast("测试通知已发送，去 Telegram 看看", "ok");
+        log("Telegram 测试通知已发送", "ok");
+    }
+
+    function fmtNum(n) {
+        return Number(n || 0).toLocaleString("en-US");
+    }
+
+    async function onCfQuery() {
+        if (!(await saveNotify())) return;
+        if (el.notifyCfUsage) {
+            el.notifyCfUsage.hidden = false;
+            el.notifyCfUsage.textContent = "正在查询今日请求数…";
+        }
+        var r = await api("/api/cf-usage");
+        if (!r.ok) {
+            if (el.notifyCfUsage) el.notifyCfUsage.textContent = errOf(r);
+            toast(errOf(r), "err");
+            log("查询请求数失败：" + errOf(r), "err");
+            return;
+        }
+        var b = r.body || {};
+        var pct = b.quota ? Math.min(100, Math.round((b.workersTotal / b.quota) * 1000) / 10) : 0;
+        var html = "";
+        html += "<div><strong>今日 Workers 请求 " + fmtNum(b.workersTotal) + " / " + fmtNum(b.quota)
+            + "</strong>（已用 " + pct + "%，剩余 " + fmtNum(b.workersRemaining) + "）"
+            + " · Pages 请求 " + fmtNum(b.pagesTotal) + " · " + (b.dateUtc || "") + " UTC</div>";
+        html += '<div class="notify-usage-bar"><div class="notify-usage-fill" style="width:' + pct + '%"></div></div>';
+        var rows = [];
+        (b.workers || []).forEach(function (w) { rows.push("Worker · " + w.name + "：" + fmtNum(w.requests)); });
+        (b.pages || []).forEach(function (w) { rows.push("Pages · " + w.name + "：" + fmtNum(w.requests)); });
+        if (rows.length) {
+            html += '<div class="notify-usage-list">' + rows.map(function (row) {
+                var d = document.createElement("div");
+                d.textContent = row;
+                return d.outerHTML;
+            }).join("") + "</div>";
+        }
+        if (el.notifyCfUsage) el.notifyCfUsage.innerHTML = html;
+        log("今日请求数：Workers " + fmtNum(b.workersTotal) + "，Pages " + fmtNum(b.pagesTotal), "ok");
+    }
+
+    function bindNotify() {
+        if (el.btnTgConfig) el.btnTgConfig.addEventListener("click", function () {
+            if (el.notifyTgParams) el.notifyTgParams.hidden = !el.notifyTgParams.hidden;
+        });
+        if (el.btnCfConfig) el.btnCfConfig.addEventListener("click", function () {
+            if (el.notifyCfParams) el.notifyCfParams.hidden = !el.notifyCfParams.hidden;
+        });
+        if (el.btnNotifySave) el.btnNotifySave.addEventListener("click", runSafely(onNotifySave));
+        if (el.btnNotifyCancel) el.btnNotifyCancel.addEventListener("click", runSafely(onNotifyCancel));
+        if (el.btnTgClear) el.btnTgClear.addEventListener("click", runSafely(onTgClear));
+        if (el.btnCfClear) el.btnCfClear.addEventListener("click", runSafely(onCfClear));
+        if (el.btnTgTest) el.btnTgTest.addEventListener("click", runSafely(onTgTest));
+        if (el.btnCfQuery) el.btnCfQuery.addEventListener("click", runSafely(onCfQuery));
+    }
+
     function bind() {
         bindModal();
         bindWorkflowModal();
+        bindNotify();
 
         el.btnInit.addEventListener("click", runSafely(onInit));
         el.btnResetSub.addEventListener("click", runSafely(resetSub));
@@ -1832,6 +2025,7 @@
                 log("凭证尚未注册，点击「初始化注册」开始初始化", "info");
             }
             await loadSubToken();
+            await loadNotify();
             renderQr(true);
             renderData();
         } catch (e) {

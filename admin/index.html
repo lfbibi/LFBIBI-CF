@@ -50,6 +50,7 @@
     <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><path d="M14 14h3v3h-3z"/><path d="M20 14h1v1"/><path d="M14 20h1"/><path d="M18.5 18.5h2.5v2.5h-2.5z"/></symbol>
     <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3v11"/><path d="m8 10 4 4 4-4"/><path d="M4 19.5h16"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6.5 7 7.4 19a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7"/><path d="M9 7V4.5h6V7"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.7-6.2L3 8.5"/><path d="M3 3.5v5h5"/></symbol>
 </svg>
 
@@ -348,6 +349,81 @@
                         <span class="spinner" id="btn-init-spinner" aria-hidden="true" hidden></span>
                         <span id="btn-init-text">初始化注册</span>
                     </button>
+                </div>
+            </section>
+
+
+            <!-- 消息通知设置：Telegram Bot 通知 + Cloudflare 请求数统计 -->
+            <section class="panel" aria-label="消息通知设置">
+                <div class="panel-head">
+                    <div class="panel-title">
+                        <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-bell"></use></svg></span>
+                        <div>
+                            <h2>消息通知设置</h2>
+                            <p>登录 / 订阅拉取 / 重置链接时推送 Telegram，并查看今日请求数</p>
+                        </div>
+                    </div>
+                    <span class="chip is-muted" id="notify-badge"><span class="chip-dot"></span><span id="notify-badge-text">读取中</span></span>
+                </div>
+
+                <div class="notify-row">
+                    <div class="notify-row-main">
+                        <span class="notify-label">Telegram Bot 通知设置</span>
+                        <label class="notify-check" for="notify-tg-enabled">
+                            <input type="checkbox" id="notify-tg-enabled">
+                            <span>启用</span>
+                        </label>
+                        <span class="notify-state" id="notify-tg-state">读取中…</span>
+                    </div>
+                    <div class="notify-row-actions">
+                        <button class="btn btn-notify-config" id="btn-tg-config" type="button">⚙️ 参数配置</button>
+                        <button class="btn btn-danger" id="btn-tg-clear" type="button">🗑 清除配置</button>
+                    </div>
+                </div>
+                <div class="notify-params" id="notify-tg-params" hidden>
+                    <label class="notify-field">
+                        <span>Bot Token</span>
+                        <input id="notify-tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="123456:ABC-DEF…（已配置时留空不改）">
+                    </label>
+                    <label class="notify-field">
+                        <span>Chat ID</span>
+                        <input id="notify-tg-chatid" type="text" autocomplete="off" spellcheck="false" placeholder="你的 Telegram 数字 ID">
+                    </label>
+                    <div class="notify-params-actions">
+                        <button class="btn" id="btn-tg-test" type="button">发送测试通知</button>
+                        <span class="notify-hint">先私聊机器人发一条消息，它才能给你推送</span>
+                    </div>
+                </div>
+
+                <div class="notify-row">
+                    <div class="notify-row-main">
+                        <span class="notify-label">Cloudflare Workers/Pages 可用请求数统计</span>
+                        <span class="notify-state" id="notify-cf-state">读取中…</span>
+                    </div>
+                    <div class="notify-row-actions">
+                        <button class="btn btn-notify-config" id="btn-cf-config" type="button">⚙️ 参数配置</button>
+                        <button class="btn btn-danger" id="btn-cf-clear" type="button">🗑 清除配置</button>
+                    </div>
+                </div>
+                <div class="notify-params" id="notify-cf-params" hidden>
+                    <label class="notify-field">
+                        <span>Account ID</span>
+                        <input id="notify-cf-account" type="text" autocomplete="off" spellcheck="false" placeholder="Cloudflare 账号 ID">
+                    </label>
+                    <label class="notify-field">
+                        <span>API Token</span>
+                        <input id="notify-cf-token" type="password" autocomplete="off" spellcheck="false" placeholder="需 Account Analytics 读取权限（已配置时留空不改）">
+                    </label>
+                    <div class="notify-params-actions">
+                        <button class="btn" id="btn-cf-query" type="button">查询今日请求数</button>
+                        <span class="notify-hint">免费计划 Workers 每日 100,000 次，UTC 零点重置</span>
+                    </div>
+                    <div class="notify-usage" id="notify-cf-usage" hidden></div>
+                </div>
+
+                <div class="notify-foot">
+                    <button class="btn" id="btn-notify-cancel" type="button">取消</button>
+                    <button class="btn btn-primary" id="btn-notify-save" type="button">保存</button>
                 </div>
             </section>
 

@@ -95,6 +95,17 @@ Cloudflare WARP 入口的 IP/端口/协议组合，出口都是 WARP；凭证是
 | `JD_LIST_URL` | 否 | 自有优选清单地址，默认 LFBIBI-JD nodes.txt |
 | `REG_PROXIES` | 否 | WARP 注册入口，逗号分隔的 https 地址；不填用代码内置入口 |
 
+## 消息通知设置
+
+管理面板「消息通知设置」区可配两项，配置存 KV、机密不回传前端：
+
+- **Telegram Bot 通知**：填 Bot Token + Chat ID 并启用后，管理员登录成功/失败、
+  订阅被拉取（同 IP+UA 每小时最多一条）、订阅链接重置时推送 Telegram。
+  先私聊机器人发一条消息，它才能给你推送；面板里有「发送测试通知」。
+- **Cloudflare 请求数统计**：填 Account ID + API Token（令牌需
+  Account Analytics 读取权限），查询今日（UTC）Workers/Pages 请求数与
+  免费额度 100,000 次/天的剩余量，按脚本/项目列明细。
+
 注册说明：WARP 凭证注册经代码内置的注册入口转发到 Cloudflare 客户端接口
 （直连在 Worker 里容易被限流）。介意的话用 `REG_PROXIES` 换成自己的代理。
 

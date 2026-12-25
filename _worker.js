@@ -84,7 +84,8 @@ const KV_SUB_TOKEN = "auth:subToken";
 // 上游成功后立刻用最新版（≤24 个）原样覆写，不设过期；上游失败保持原样。
 // v2：KV 键沿用 v2；节点展示名升级为「<国旗> <中文国名>-<住宅/机房>-<n>」（国旗与国名间有一个空格，如 🇯🇵 日本-住宅-1），
 // 旧 key（VPNGate-CC-n 命名）不再读取；v2 库存里的旧名（JP住宅-1）读入时自动迁移成新展示名
-const KV_VPNGATE = "vpngate:pool:v3"; // LFBIBI-CF：只存自有家宽清单白名单过滤后的库存，旧 v2（猜住宅）不再读取
+const KV_VPNGATE = "vpngate:pool:v3";
+const KV_NOTIFY = "notify:config:v1"; // 消息通知设置（TG Bot + CF 请求统计凭据，只存 KV、接口只回脱敏） // LFBIBI-CF：只存自有家宽清单白名单过滤后的库存，旧 v2（猜住宅）不再读取
 
 const COOKIE_NAME = "warp_auth";
 const COOKIE_MAX_AGE = 2592000;          // 30 天
@@ -4660,6 +4661,185 @@ function clearLoginFailures() {
     LOGIN_FAIL_STORE.clear();
 }
 
+/* ============================================================================
+ * 11.2 消息通知设置（Telegram Bot 通知 + Cloudflare 请求数统计）
+ * 配置存 KV（KV_NOTIFY），含 Bot Token / CF API Token 等机密：
+ * 接口只回脱敏状态（是否已配置 + Chat ID / Account ID），机密永不回传前端。
+ * ========================================================================== */
+
+/** 订阅拉取通知节流（isolate 内存）：同 IP+UA 1 小时内只通知一次，避免客户端自动刷新刷屏。 */
+const NOTIFY_SUB_THROTTLE = new Map();
+const NOTIFY_SUB_THROTTLE_MS = 3600000;
+/** Cloudflare 免费计划 Workers 每日请求额度。 */
+const CF_FREE_DAILY_REQUESTS = 100000;
+
+async function readNotifyConfig(env) {
+    const raw = await kvJson(env, KV_NOTIFY);
+    const cfg = raw && typeof raw === "object" ? raw : {};
+    const tg = cfg.tg && typeof cfg.tg === "object" ? cfg.tg : {};
+    const cf = cfg.cf && typeof cfg.cf === "object" ? cfg.cf : {};
+    return {
+        tg: {
+            enabled: tg.enabled === true,
+            token: typeof tg.token === "string" ? tg.token : "",
+            chatId: typeof tg.chatId === "string" ? tg.chatId : "",
+        },
+        cf: {
+            accountId: typeof cf.accountId === "string" ? cf.accountId : "",
+            apiToken: typeof cf.apiToken === "string" ? cf.apiToken : "",
+        },
+    };
+}
+
+function maskNotifyConfig(cfg) {
+    return {
+        tg: {
+            enabled: cfg.tg.enabled,
+            hasToken: !!cfg.tg.token,
+            chatId: cfg.tg.chatId,
+        },
+        cf: {
+            accountId: cfg.cf.accountId,
+            hasApiToken: !!cfg.cf.apiToken,
+        },
+    };
+}
+
+/** 发一条 Telegram 消息；未启用/未配置/发送失败都静默返回 false，永不抛错。 */
+async function sendTelegram(env, text) {
+    try {
+        const cfg = await readNotifyConfig(env);
+        if (!cfg.tg.enabled || !cfg.tg.token || !cfg.tg.chatId) return false;
+        const res = await fetch(`https://api.telegram.org/bot${cfg.tg.token}/sendMessage`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: cfg.tg.chatId, text, disable_web_page_preview: true }),
+        });
+        return res.ok;
+    } catch {
+        return false;
+    }
+}
+
+/** 触发一条通知：有 ctx 时 waitUntil 后台发，不阻塞响应；没有则直接发（吞错）。 */
+function notifyTelegram(env, ctx, text) {
+    const task = sendTelegram(env, text).catch(() => false);
+    if (ctx && typeof ctx.waitUntil === "function") {
+        try { ctx.waitUntil(task); } catch { /* 忽略 */ }
+    }
+    return task;
+}
+
+function notifyTimeText() {
+    return new Date(Date.now() + 8 * 3600000).toISOString().replace("T", " ").slice(0, 19) + " (UTC+8)";
+}
+
+async function handleNotifyGet(env) {
+    const cfg = await readNotifyConfig(env);
+    return json({ ok: true, config: maskNotifyConfig(cfg) });
+}
+
+async function handleNotifySave(request, env) {
+    let payload = {};
+    try { payload = await request.json(); } catch { payload = {}; }
+    const current = await readNotifyConfig(env);
+    const tgIn = payload && typeof payload.tg === "object" && payload.tg ? payload.tg : {};
+    const cfIn = payload && typeof payload.cf === "object" && payload.cf ? payload.cf : {};
+    const next = {
+        tg: {
+            enabled: tgIn.enabled === true,
+            // 机密字段留空 = 保留原值；clear=true 才清除
+            token: tgIn.clear === true ? "" : (typeof tgIn.token === "string" && tgIn.token.trim() ? tgIn.token.trim() : current.tg.token),
+            chatId: tgIn.clear === true ? "" : (typeof tgIn.chatId === "string" ? tgIn.chatId.trim() : current.tg.chatId),
+        },
+        cf: {
+            accountId: cfIn.clear === true ? "" : (typeof cfIn.accountId === "string" ? cfIn.accountId.trim() : current.cf.accountId),
+            apiToken: cfIn.clear === true ? "" : (typeof cfIn.apiToken === "string" && cfIn.apiToken.trim() ? cfIn.apiToken.trim() : current.cf.apiToken),
+        },
+    };
+    if (next.tg.enabled && (!next.tg.token || !next.tg.chatId)) {
+        return json({ ok: false, error: "启用 Telegram 通知需填 Bot Token 与 Chat ID" }, 400);
+    }
+    await kvPutJson(env, KV_NOTIFY, next);
+    return json({ ok: true, config: maskNotifyConfig(next) });
+}
+
+async function handleNotifyTest(env, host) {
+    const cfg = await readNotifyConfig(env);
+    if (!cfg.tg.token || !cfg.tg.chatId) {
+        return json({ ok: false, error: "尚未配置 Bot Token 与 Chat ID" }, 400);
+    }
+    const sent = await sendTelegram(env, `🔔 LFBIBI-CF 测试通知\n实例：${host}\n时间：${notifyTimeText()}`);
+    if (!sent) return json({ ok: false, error: "发送失败，请核对 Bot Token 与 Chat ID（机器人需先被你私聊过）" }, 502);
+    return json({ ok: true });
+}
+
+/**
+ * 查询 Cloudflare 今日（UTC）Workers/Pages 请求数。
+ * 走 GraphQL Analytics：workersInvocationsAdaptive（按脚本）+ pagesRequestsAdaptiveGroups（按项目）；
+ * Pages 数据集不可用时自动退化为只查 Workers。凭据用配置里的 Account ID + API Token
+ * （令牌需 Account Analytics: Read 权限）。
+ */
+async function handleCfUsage(env) {
+    const cfg = await readNotifyConfig(env);
+    if (!cfg.cf.accountId || !cfg.cf.apiToken) {
+        return json({ ok: false, error: "尚未配置 Account ID 与 API Token" }, 400);
+    }
+    const now = new Date();
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+    const end = now.toISOString();
+    const queryWithPages = `query($tag:String!,$start:Time!,$end:Time!){viewer{accounts(filter:{accountTag:$tag}){
+        workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:$start,datetime_lt:$end}){sum{requests}dimensions{scriptName}}
+        pagesRequestsAdaptiveGroups(limit:10000,filter:{datetime_geq:$start,datetime_lt:$end}){sum{requests}dimensions{projectName}}
+    }}}`;
+    const queryWorkersOnly = `query($tag:String!,$start:Time!,$end:Time!){viewer{accounts(filter:{accountTag:$tag}){
+        workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:$start,datetime_lt:$end}){sum{requests}dimensions{scriptName}}
+    }}}`;
+    const callGraphql = async (query) => {
+        const res = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${cfg.cf.apiToken}`,
+            },
+            body: JSON.stringify({ query, variables: { tag: cfg.cf.accountId, start, end } }),
+        });
+        return res.json().catch(() => null);
+    };
+    let body = await callGraphql(queryWithPages).catch(() => null);
+    let account = body && body.data && body.data.viewer && Array.isArray(body.data.viewer.accounts)
+        ? body.data.viewer.accounts[0] : null;
+    if (!account) {
+        body = await callGraphql(queryWorkersOnly).catch(() => null);
+        account = body && body.data && body.data.viewer && Array.isArray(body.data.viewer.accounts)
+            ? body.data.viewer.accounts[0] : null;
+    }
+    if (!account) {
+        const detail = body && Array.isArray(body.errors) && body.errors[0] && body.errors[0].message
+            ? String(body.errors[0].message) : "接口无响应";
+        return json({ ok: false, error: `查询失败：${detail}（核对 Account ID 与令牌的 Account Analytics 读取权限）` }, 502);
+    }
+    const sumRows = (rows, dimKey) => {
+        const list = (Array.isArray(rows) ? rows : []).map((row) => ({
+            name: row && row.dimensions && typeof row.dimensions[dimKey] === "string" ? row.dimensions[dimKey] : "(未知)",
+            requests: row && row.sum && Number.isFinite(row.sum.requests) ? row.sum.requests : 0,
+        })).filter((row) => row.requests > 0).sort((a, b) => b.requests - a.requests);
+        return { total: list.reduce((acc, row) => acc + row.requests, 0), list };
+    };
+    const workers = sumRows(account.workersInvocationsAdaptive, "scriptName");
+    const pages = sumRows(account.pagesRequestsAdaptiveGroups, "projectName");
+    return json({
+        ok: true,
+        dateUtc: start.slice(0, 10),
+        quota: CF_FREE_DAILY_REQUESTS,
+        workersTotal: workers.total,
+        pagesTotal: pages.total,
+        workersRemaining: Math.max(0, CF_FREE_DAILY_REQUESTS - workers.total),
+        workers: workers.list.slice(0, 20),
+        pages: pages.list.slice(0, 20),
+    });
+}
+
 /**
  * POST /api/login：校验管理员密码，成功则下发会话 Cookie。
  * 防爆破计数全部走 isolate 级内存（第 11.1 节），此函数内不访问 env.KV。
@@ -4669,7 +4849,7 @@ function clearLoginFailures() {
  * @param {string} ua User-Agent
  * @returns {Promise<Response>}
  */
-async function handleLogin(request, env, host, ua) {
+async function handleLogin(request, env, host, ua, ctx) {
     if (request.method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
 
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
@@ -4692,10 +4872,12 @@ async function handleLogin(request, env, host, ua) {
             return json({ ok: false, error: "尝试次数过多，请 10 分钟后再试" }, 429);
         }
         recordLoginFailure(ip);
+        notifyTelegram(env, ctx, `⚠️ LFBIBI-CF 管理员登录失败\n实例：${host}\n来源 IP：${ip}\n时间：${notifyTimeText()}`);
         return json({ ok: false, error: "密码错误" }, 401);
     }
 
     LOGIN_FAIL_STORE.delete(ip);
+    notifyTelegram(env, ctx, `✅ LFBIBI-CF 管理员登录成功\n实例：${host}\n来源 IP：${ip}\n时间：${notifyTimeText()}`);
     const headers = new Headers(JSON_HEADERS);
     headers.set("set-cookie", sessionCookie(expect, COOKIE_MAX_AGE));
     return new Response(JSON.stringify({ ok: true, key: expect }), { status: 200, headers });
@@ -4730,13 +4912,14 @@ async function handleSubToken(env, url, host, ua) {
     return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}` });
 }
 
-async function handleSubTokenReset(env, url, host, ua) {
+async function handleSubTokenReset(env, url, host, ua, ctx) {
     // 先取当前记录，确保新 token 与旧值不同（同一毫秒内连续重置也成立）
     // readSubTokenRecord 直读 KV（token 不在内存缓存白名单），这里的 kvPutJson 也不需要
     // 失效任何缓存：别的 isolate 下一次 /sub 直读 KV 就会拿到新 token，旧 token 立刻失效。
     const previous = await readSubTokenRecord(env);
     const next = uniqueSubToken(env, host, ua, previous);
     await kvPutJson(env, KV_SUB_TOKEN, next);
+    notifyTelegram(env, ctx, `🔁 LFBIBI-CF 订阅链接已重置\n实例：${host}\n旧链接已失效，请重新导入客户端\n时间：${notifyTimeText()}`);
     const token = next.token;
     return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}` });
 }
@@ -4784,7 +4967,7 @@ function isIpv6Request(request) {
     return isIpv6Address(requestClientIp(request));
 }
 
-async function handleSub(env, url, ua, includeIpv6 = false) {
+async function handleSub(env, url, ua, includeIpv6 = false, ctx = null, request = null) {
     if (!env || !env.KV) return subNotFound();
     // 必须先出现非空的 token 参数，才允许读取 KV，避免被爬虫爆破 KV 空间
     if (!url.searchParams.has("token")) return subNotFound();
@@ -4822,6 +5005,18 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
         // 凭证损坏同样不给提示，避免暴露内部状态
         return subNotFound();
     }
+    // 订阅拉取通知：同 IP+UA 1 小时节流一次，避免客户端自动刷新刷屏
+    try {
+        const ip = request ? requestClientIp(request) : "";
+        const throttleKey = `${ip}|${ua}`;
+        const last = NOTIFY_SUB_THROTTLE.get(throttleKey) || 0;
+        if (Date.now() - last >= NOTIFY_SUB_THROTTLE_MS) {
+            NOTIFY_SUB_THROTTLE.set(throttleKey, Date.now());
+            if (NOTIFY_SUB_THROTTLE.size > 500) NOTIFY_SUB_THROTTLE.clear();
+            notifyTelegram(env, ctx,
+                `📥 LFBIBI-CF 订阅被拉取（${shadowrocket ? "小火箭" : "mihomo"}）\n实例：${url.hostname}\n来源 IP：${ip || "未知"}\nUA：${String(ua || "").slice(0, 80)}\n时间：${notifyTimeText()}`);
+        }
+    } catch { /* 通知失败不影响订阅 */ }
     if (shadowrocket) {
         return new Response(body, { status: 200, headers: TEXT_HEADERS });
     }
@@ -4863,7 +5058,7 @@ async function handleStats(env, method = "GET", ua = "") {
  * ========================================================================== */
 
 export default {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         const pathname = url.pathname;
         const host = url.hostname;
@@ -4874,7 +5069,7 @@ export default {
             /* ---- 订阅：唯一免鉴权但需要 token ---- */
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
-                return await handleSub(env, url, ua, isIpv6Request(request));
+                return await handleSub(env, url, ua, isIpv6Request(request), ctx, request);
             }
 
             /* ---- 公开统计：免鉴权、不读 KV（必须排在 /api 前缀鉴权块之前） ---- */
@@ -4930,7 +5125,7 @@ export default {
                 if (!env.KV) return json({ ok: false, error: "未绑定 KV 命名空间" }, 500);
 
                 if (pathname === "/api/login") {
-                    return await handleLogin(request, env, host, ua);
+                    return await handleLogin(request, env, host, ua, ctx);
                 }
 
                 if (!requireAuth(request, env, host, ua)) {
@@ -4951,7 +5146,7 @@ export default {
                 }
                 if (pathname === "/api/subtoken/reset") {
                     if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
-                    return await handleSubTokenReset(env, url, host, ua);
+                    return await handleSubTokenReset(env, url, host, ua, ctx);
                 }
                 if (pathname === "/api/reg") {
                     if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
@@ -4960,6 +5155,19 @@ export default {
                 if (pathname === "/api/keys") {
                     if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
                     return await handleKeys(env);
+                }
+                if (pathname === "/api/notify") {
+                    if (method === "GET") return await handleNotifyGet(env);
+                    if (method === "POST") return await handleNotifySave(request, env);
+                    return json({ ok: false, error: "请用 GET/POST" }, 405);
+                }
+                if (pathname === "/api/notify/test") {
+                    if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
+                    return await handleNotifyTest(env, host);
+                }
+                if (pathname === "/api/cf-usage") {
+                    if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
+                    return await handleCfUsage(env);
                 }
                 return json({ ok: false, error: "未知接口" }, 404);
             }
